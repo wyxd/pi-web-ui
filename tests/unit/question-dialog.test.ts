@@ -6,7 +6,7 @@ import { act } from "react-dom/test-utils";
 import { QuestionDialog } from "../../web/src/components/QuestionDialog.js";
 import { setAppSend } from "../../web/src/app-globals.js";
 import { LanguageProvider } from "../../web/src/i18n.js";
-import { clearQuestionDraft } from "../../web/src/question-draft.js";
+import { clearQuestionDraft, saveQuestionDraft } from "../../web/src/question-draft.js";
 import {
 	registerComposerConsumer,
 	setComposerQuestionSnapshot,
@@ -593,5 +593,14 @@ describe("QuestionDialog「其他」自由输入", () => {
 		const { container, sent } = mount(baseQuestion);
 		click(container, ".question-other-label");
 		expect(sent).toHaveLength(0);
+	});
+
+	it("草稿里的自定义答案删空后输入框仍在，不会突然收起", () => {
+		saveQuestionDraft("q1", { selections: {}, customs: { c1: "草稿" }, step: 0 });
+		const { container } = mount(baseQuestion);
+		const input = container.querySelector(".question-other-input") as HTMLInputElement;
+		expect(input).not.toBeNull();
+		typeInto(input, "");
+		expect(container.querySelector(".question-other-input")).not.toBeNull();
 	});
 });

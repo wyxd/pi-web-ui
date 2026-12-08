@@ -541,6 +541,8 @@ export function QuestionDialog({
 											placeholder={t("questionOtherPlaceholder")}
 											onChange={(e) => {
 												const value = e.target.value;
+												// 一旦开始编辑就保持展开：删空文字时输入框不要立刻收起。
+												setOtherOpen((prev) => (prev[q.id] ? prev : { ...prev, [q.id]: true }));
 												setCustoms((prev) => ({ ...prev, [q.id]: value }));
 											}}
 											onKeyDown={(e) => {
