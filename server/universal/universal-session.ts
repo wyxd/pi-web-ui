@@ -200,6 +200,14 @@ function buildRebuiltContext(messages: readonly UiMessage[]): string {
 	return `Previous conversation context:\n${joined}`;
 }
 
+/**
+ * 工具调用的入参序列化。空对象不落 `{}`：无参工具本来就该没有参数区，
+ * 而 ACP 的 `tool_call` 可能先到时参数还没补发 —— 两种情况下 `{}` 都会被误读成「入参丢了」。
+ */
+function serializeToolArgs(args: Record<string, unknown>): string {
+	return Object.keys(args).length > 0 ? JSON.stringify(args, null, 2) : "";
+}
+
 /** Update an existing toolCall block's formatted arguments when streamed input refines. */
 function applyToolCallArgs(
 	blocks: UiContentBlock[] | undefined,
@@ -208,7 +216,7 @@ function applyToolCallArgs(
 ): boolean {
 	const block = blocks?.find((item): item is UiToolCallBlock => item.type === "toolCall" && item.id === callId);
 	if (!block) return false;
-	block.argumentsText = JSON.stringify(args, null, 2);
+	block.argumentsText = serializeToolArgs(args);
 	return true;
 }
 
@@ -1763,7 +1771,7 @@ export class UniversalSession implements DispatchSession {
 						type: "toolCall",
 						id: callId,
 						name: displayToolName,
-						argumentsText: JSON.stringify(args, null, 2),
+						argumentsText: serializeToolArgs(args),
 					};
 					turn.streamingMessage.content.push(toolBlock);
 					this.flushSnapshot();
@@ -4710,7 +4718,7 @@ export class UniversalSession implements DispatchSession {
 					type: "toolCall",
 					id: callId,
 					name: toolName,
-					argumentsText: JSON.stringify(args, null, 2),
+					argumentsText: serializeToolArgs(args),
 				});
 				touch();
 			},
@@ -5153,7 +5161,7 @@ export class UniversalSession implements DispatchSession {
 					type: "toolCall",
 					id: callId,
 					name: toolName,
-					argumentsText: JSON.stringify(args, null, 2),
+					argumentsText: serializeToolArgs(args),
 				};
 				assistantMsg.content.push(toolBlock);
 				if (this.activeConvId === convId) {

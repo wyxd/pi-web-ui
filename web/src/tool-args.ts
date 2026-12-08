@@ -57,6 +57,26 @@ export function resolveToolDisplayName(name: string, argumentsText?: string, hin
 	return isShellToolInvocation(name, argumentsText, hints) && !isShellToolName(name) ? "exec_command" : name;
 }
 
+/**
+ * 工具卡是否需要渲染参数区。
+ * ACP 的 `tool_call` 先到、`rawInput` 尚未补发时会落一次空对象；无参工具（如 MCP 的
+ * create_session）本身也是空对象。把 `{}` 当参数渲染，看起来就像「入参丢了」。
+ * 流式中的半截 JSON 仍要渲染，避免参数闪现后消失。
+ */
+export function hasRenderableToolArgs(argumentsText?: string): boolean {
+	const text = argumentsText?.trim();
+	if (!text || text === "{}" || text === "[]" || text === "null") return false;
+	if (!text.startsWith("{") && !text.startsWith("[")) return true;
+	try {
+		const parsed: unknown = JSON.parse(text);
+		if (Array.isArray(parsed)) return parsed.length > 0;
+		if (parsed && typeof parsed === "object") return Object.keys(parsed).length > 0;
+	} catch {
+		return true;
+	}
+	return true;
+}
+
 export interface ToolArgHints {
 	path?: string;
 	timeout?: string;
