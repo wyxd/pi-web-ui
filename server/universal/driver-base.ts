@@ -12,9 +12,20 @@ export interface AgentCapabilities {
 	supportsAskUser?: boolean;
 	nativeAskUser?: boolean;
 	supportsSubagents?: boolean;
+	/** The engine can inject a follow-up into the turn that is currently running. */
+	supportsSteering?: boolean;
 	mcpTransport?: "http" | "stdio" | "none";
 	systemPromptChannel?: "append-flag" | "turn-prefix" | "none";
 }
+
+/**
+ * Result of a mid-turn steering attempt:
+ * - `injected`: the engine accepted the message into the running turn.
+ * - `idle`: no running turn (or the engine could not take it right now); the
+ *   caller should fall back to a normal prompt.
+ * - `unsupported`: this engine/adapter has no steering channel at all.
+ */
+export type SteerOutcome = "injected" | "idle" | "unsupported";
 
 export interface InternalMcpEndpoint {
 	url: string;
@@ -213,6 +224,15 @@ export abstract class BaseAgentDriver {
 
 	abstract resumeSession(sessionId: string): Promise<void>;
 
+	/**
+	 * Inject a follow-up into the turn that is currently running. Engines without a
+	 * steering channel keep the default (`unsupported`) so callers can fall back to
+	 * the legacy "abort and resend" path.
+	 */
+	async steer(_prompt: string, _attachments?: PromptAttachment[]): Promise<SteerOutcome> {
+		return "unsupported";
+	}
+
 	async forkSession?(_sessionId: string, _atEntryId?: number): Promise<string> {
 		return "";
 	}
@@ -240,6 +260,7 @@ export abstract class BaseAgentDriver {
 			messageEdit: this.capabilities.supportsHistoryEdit ?? false,
 			toolPromptOverride: this.capabilities.supportsToolPromptOverride ?? false,
 			subagents: this.capabilities.supportsSubagents ?? DEFAULT_UNIVERSAL_CAPABILITIES.subagents,
+			steer: this.capabilities.supportsSteering ?? DEFAULT_UNIVERSAL_CAPABILITIES.steer,
 		};
 	}
 

@@ -56,6 +56,9 @@ export class ClaudeAcpDriver extends AcpAgentDriver {
 		supportsAskUser: true,
 		nativeAskUser: true,
 		supportsSubagents: true,
+		// claude-agent-acp serves the `_session/steering` extension (v1); older or
+		// third-party adapters that do not advertise it degrade to abort+resend.
+		supportsSteering: true,
 		mcpTransport: "http",
 		systemPromptChannel: "turn-prefix",
 	};

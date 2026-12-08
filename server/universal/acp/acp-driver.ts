@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { PromptAttachment, SlashCommandInfo } from "../../protocol.js";
+import type { AgentEngineCapabilities, PromptAttachment, SlashCommandInfo } from "../../protocol.js";
 import {
 	extractPlanStepsFromMarkdown,
 	normalizeSolPlanToPlanSteps,
@@ -13,6 +13,7 @@ import {
 	type AgentSubagentSink,
 	type AgentTurnUsage,
 	type InternalMcpEndpoint,
+	type SteerOutcome,
 } from "../driver-base.js";
 import { spawnChildPiped } from "../../spawn-child.js";
 import { collectEnabledMcpServers, withInternalMcpServer } from "../engine-mcp.js";
@@ -48,6 +49,13 @@ export interface AcpLaunchSpec {
 	args: string[];
 	env?: Record<string, string | undefined>;
 }
+
+/**
+ * ACP steering extension (v1). Advertised by the agent through
+ * `initialize._meta.steering.supported`; the request injects the prompt into the
+ * running turn instead of queuing a new `session/prompt`.
+ */
+const ACP_STEER_METHOD = "_session/steering";
 
 export interface AcpUpdateContext {
 	readonly sessionId: string;
@@ -181,6 +189,8 @@ export abstract class AcpAgentDriver extends BaseAgentDriver {
 	private nativeSlashCommands: AcpAvailableCommand[] = [];
 	private slashCommandsChanged = false;
 	private approvalSeq = 0;
+	/** `undefined` = not advertised; `false` = adapter has no steering channel. */
+	private steeringSupported: boolean | undefined;
 
 	constructor(
 		cwd: string,
@@ -1028,6 +1038,7 @@ export abstract class AcpAgentDriver extends BaseAgentDriver {
 
 		try {
 			const initResult = await connection.initialize(this.getInitializeOptions());
+			this.noteSteeringSupport(initResult);
 			await this.beforeSessionOpen(connection, initResult);
 			const mcpServers = this.getMcpServers(cwd);
 			const sessionParams = this.getSessionParams(cwd, mcpServers);
@@ -1126,6 +1137,61 @@ export abstract class AcpAgentDriver extends BaseAgentDriver {
 
 	/** Optional cleanup hook invoked after each `sendPrompt` run settles. */
 	protected async afterRunCleanup(): Promise<void> {}
+
+	/**
+	 * Inject a follow-up into the turn that is currently running through the ACP
+	 * steering extension. The request answers as soon as the agent accepts the
+	 * content; its output streams through the same `session/update` channel as the
+	 * original prompt. `promptRequired` (the turn already settled) and transport
+	 * failures return `idle` so the caller can fall back to a normal prompt.
+	 */
+	override async steer(prompt: string, attachments?: PromptAttachment[]): Promise<SteerOutcome> {
+		const run = this.active;
+		if (!run || !run.sessionId) return "idle";
+		if (this.steeringSupported === false) return "unsupported";
+		let content: AcpContentBlock[];
+		try {
+			content = buildAcpPromptContent(prompt, attachments, {
+				hasExistingSession: true,
+				systemPromptAppendix: this.systemPromptAppendix,
+				driverLabel: this.name,
+			});
+		} catch {
+			// e.g. an image format this engine cannot take: let the normal prompt path
+			// surface its own error instead of losing the message here.
+			return "idle";
+		}
+		try {
+			const result = await run.connection.request<{ outcome?: string }>(
+				ACP_STEER_METHOD,
+				{
+					sessionId: run.sessionId,
+					prompt: content,
+					_meta: { steering: { idleBehavior: "promptRequired" } },
+				},
+				30_000,
+			);
+			return result?.outcome === "injected" ? "injected" : "idle";
+		} catch (error) {
+			if (error instanceof AcpRpcError && error.code === -32601) {
+				// Method not found: this adapter predates the steering extension.
+				this.steeringSupported = false;
+				return "unsupported";
+			}
+			return "idle";
+		}
+	}
+
+	/** Read the steering advertisement from the ACP `initialize` response. */
+	private noteSteeringSupport(initResult: AcpInitializeResult): void {
+		const supported = initResult._meta?.steering?.supported;
+		if (typeof supported === "boolean") this.steeringSupported = supported;
+	}
+
+	override getEngineCapabilities(): AgentEngineCapabilities {
+		const base = super.getEngineCapabilities();
+		return this.steeringSupported === false ? { ...base, steer: false } : base;
+	}
 
 	private stopRun(run: ActiveAcpRun): Promise<void> {
 		if (run.stopped) return run.stopped;

@@ -39,6 +39,7 @@ import type {
 	QuestionAnswer,
 	PlanState,
 	PlanStep,
+	AgentEngineCapabilities,
 } from "../protocol.js";
 import { PlanStore } from "../../packages/keel/src/domains/goals/plan-store.js";
 import { FilesService } from "../files-service.js";
@@ -58,6 +59,7 @@ import type {
 	AgentSubagentSink,
 	AgentTurnMeta,
 	BaseAgentDriver,
+	SteerOutcome,
 } from "./driver-base.js";
 import { turnCostOf } from "./turn-cost.js";
 import {
@@ -351,6 +353,8 @@ interface ActiveUniversalTurn {
 	streamingThinking: string;
 	streamingText: string;
 	streamingBlockRaw: string;
+	/** All assistant text emitted in this turn, across steering-split stretches. */
+	markerText: string;
 	pendingToolResults: UiMessage[];
 	steeringQueue: QueuedMessageEntry[];
 	followUpQueue: QueuedMessageEntry[];
@@ -428,6 +432,8 @@ export class UniversalSession implements DispatchSession {
 	private readonly conversationDrivers = new Map<string, BaseAgentDriver>();
 	private readonly activeTurns = new Map<string, ActiveUniversalTurn>();
 	private readonly conversationAborts = new Map<string, Promise<void>>();
+	/** Engine told us it has no steering channel (old ACP adapter); hide the split. */
+	private steeringUnsupported = false;
 
 	public get isStreaming(): boolean {
 		return this.activeTurns.has(this.activeConvId);
@@ -1279,7 +1285,7 @@ export class UniversalSession implements DispatchSession {
 			},
 			tools: [],
 			version: this.version,
-			engineCapabilities: this.driver.getEngineCapabilities?.() ?? DEFAULT_UNIVERSAL_CAPABILITIES,
+			engineCapabilities: this.engineCapabilities(),
 			sandbox: this.sandboxes.getByCwd(this.cwd) ?? null,
 			worktree: this.worktreeInfo,
 			workspaceRoots: this.stateStore?.getWorkspaceRoots(this.clientId, this.cwd) ?? [],
@@ -1308,7 +1314,14 @@ export class UniversalSession implements DispatchSession {
 	}
 
 	getCapabilities() {
-		return this.driver.getEngineCapabilities?.() ?? DEFAULT_UNIVERSAL_CAPABILITIES;
+		return this.engineCapabilities();
+	}
+
+	private engineCapabilities(): AgentEngineCapabilities {
+		const base = this.driver.getEngineCapabilities?.() ?? DEFAULT_UNIVERSAL_CAPABILITIES;
+		// One engine/adapter feeds every conversation: once a steering request proves
+		// the channel missing, collapse the split for the whole session.
+		return this.steeringUnsupported ? { ...base, steer: false } : base;
 	}
 
 	private scheduleThrottledSnapshot(forceFull = false): void {
@@ -1470,6 +1483,10 @@ export class UniversalSession implements DispatchSession {
 				);
 				return;
 			}
+			// 优先走真正的轮中注入；斜杠命令有宿主侧生命周期，仍走老的 abort+重发。
+			if (!parseSlash(text) && this.canSteerTurn(activeTurn)) {
+				if (await this.steerActiveTurn(activeTurn, text, attachments)) return;
+			}
 			// 智能混合打断：工具执行期或已有排队积压时走 steer（不掐断工具）；纯流式吐字期直接 abort 立即重发。
 			if (
 				activeTurn.pendingToolCalls > 0 ||
@@ -1585,6 +1602,7 @@ export class UniversalSession implements DispatchSession {
 			streamingThinking: "",
 			streamingText: "",
 			streamingBlockRaw: "",
+			markerText: "",
 			pendingToolResults: [],
 			steeringQueue: [],
 			followUpQueue: [],
@@ -1941,6 +1959,108 @@ export class UniversalSession implements DispatchSession {
 		return dangling.length;
 	}
 
+	private canSteerTurn(turn: ActiveUniversalTurn): boolean {
+		if (this.steeringUnsupported) return false;
+		return turn.driver.getEngineCapabilities?.().steer !== false;
+	}
+
+	/**
+	 * Inject a follow-up into the running turn. Returns `false` when the engine
+	 * cannot take it (no channel / settled turn / transport error), in which case
+	 * the caller keeps the legacy abort+resend fallback.
+	 */
+	private async steerActiveTurn(
+		turn: ActiveUniversalTurn,
+		text: string,
+		attachments?: PromptAttachment[],
+	): Promise<boolean> {
+		const conv = turn.conv;
+		let finalPrompt: string;
+		let effectiveAttachments: ReturnType<typeof materializeUploads>;
+		try {
+			const availableSkills = await this.collectUniversalSkills(turn.cwd);
+			if (this.activeTurns.get(conv.id) !== turn) return false;
+			const scanResult = scanAtMentions(text, turn.cwd, availableSkills, attachments ?? []);
+			effectiveAttachments = materializeUploads([...(attachments ?? []), ...scanResult.detectedAttachments], {
+				clientId: this.clientId,
+				dataDir: this.dataDir,
+				maxInlineImageBytes: turn.driver.maxInlineImageBytes,
+			});
+			finalPrompt = formatPromptWithSkills(text, scanResult.detectedSkills);
+		} catch {
+			return false;
+		}
+		let outcome: SteerOutcome;
+		try {
+			outcome = await turn.driver.steer(finalPrompt, effectiveAttachments);
+		} catch {
+			return false;
+		}
+		if (outcome === "unsupported") {
+			this.steeringUnsupported = true;
+			this.flushSnapshot();
+			return false;
+		}
+		if (outcome !== "injected") return false;
+
+		// Split the assistant stretch at the injection point so the user message
+		// lands between what the model said before and after the steer, then start
+		// a fresh streaming message for the continuation.
+		this.flushAssistantStretch(turn);
+		const now = Date.now();
+		conv.messages.push({
+			id: `u-${now}-${randomUUID().slice(0, 6)}`,
+			role: "user",
+			content: [{ type: "text", text }],
+			timestamp: now,
+		});
+		if (effectiveAttachments.length > 0) {
+			for (const card of createAttachmentUiMessages(effectiveAttachments, now)) conv.messages.push(card);
+		}
+		conv.updatedAt = now;
+		if (!conv.isEphemeral) void this.store.saveConversation(turn.cwd, conv).catch(() => undefined);
+		this.sessionDrafts.delete(conv.id);
+		this.emitConversations();
+		if (this.activeTurns.get(conv.id) === turn) {
+			turn.streamingMessage = {
+				id: `a-${now}-${randomUUID().slice(0, 6)}`,
+				role: "assistant",
+				content: [],
+				timestamp: now,
+				model: this.currentModel,
+			};
+		}
+		this.flushSnapshot();
+		return true;
+	}
+
+	/**
+	 * Move the in-progress assistant message (and any settled tool results) into
+	 * the transcript and reset the per-stretch accumulators. Used both at turn end
+	 * and when a steering message splits the turn.
+	 */
+	private flushAssistantStretch(turn: ActiveUniversalTurn): void {
+		if (turn.streamingText) turn.markerText += turn.streamingText;
+		if (turn.streamingMessage) {
+			if (turn.streamingText.includes("[[")) {
+				for (const block of turn.streamingMessage.content) {
+					if (block.type === "text") {
+						(block as UiTextBlock).text = stripMarkers((block as UiTextBlock).text);
+					}
+				}
+			}
+			turn.conv.messages.push(turn.streamingMessage);
+			turn.streamingMessage = null;
+		}
+		if (turn.pendingToolResults.length > 0) {
+			turn.conv.messages.push(...turn.pendingToolResults);
+			turn.pendingToolResults = [];
+		}
+		turn.streamingThinking = "";
+		turn.streamingText = "";
+		turn.streamingBlockRaw = "";
+	}
+
 	private emitDelta(turn: ActiveUniversalTurn, assistantMessageEvent: { type: string; delta?: string }): void {
 		if (!turn.streamingMessage) return;
 		const seq = (this.deltaSeqByConversation.get(turn.conv.id) ?? 0) + 1;
@@ -1979,22 +2099,7 @@ export class UniversalSession implements DispatchSession {
 		// 先记下本轮 assistant 消息 id：下面 push 完会把 `turn.streamingMessage` 置空，
 		// 而收口孤儿调用要从这条消息往后扫（只收本回合，不重扫历史）。
 		const turnMessageId = turn.streamingMessage?.id;
-		if (turn.streamingMessage) {
-			if (turn.streamingText.includes("[[")) {
-				for (const block of turn.streamingMessage.content) {
-					if (block.type === "text") {
-						(block as UiTextBlock).text = stripMarkers((block as UiTextBlock).text);
-					}
-				}
-			}
-			conv.messages.push(turn.streamingMessage);
-			turn.streamingMessage = null;
-		}
-
-		if (turn.pendingToolResults.length > 0) {
-			conv.messages.push(...turn.pendingToolResults);
-			turn.pendingToolResults = [];
-		}
+		this.flushAssistantStretch(turn);
 		this.closeOrphanToolCalls(conv, turnMessageId);
 
 		const stats = this.ensureStats(conv);
@@ -2029,7 +2134,7 @@ export class UniversalSession implements DispatchSession {
 		if (!conv.isEphemeral) {
 			this.store.queueWrite(turn.cwd, conv);
 		}
-		const finalText = turn.streamingText;
+		const finalText = turn.markerText;
 		if (finalText && finalText.includes("[[")) {
 			this.markerOrigins.set(conv.id, { conv, cwd: turn.cwd });
 			void this.markerSvc.handleAssistantText(conv.id, finalText);

@@ -604,6 +604,89 @@ describe("AcpAgentDriver", () => {
 		]);
 	});
 
+	it("injects a steered prompt through _session/steering with attachment notes", async () => {
+		let pendingPromptId: number | undefined;
+		const steerParams: any[] = [];
+		const child = makeFakeChild((msg) => {
+			if (msg.method === "initialize") {
+				return {
+					protocolVersion: 1,
+					agentCapabilities: { loadSession: true },
+					_meta: { steering: { supported: true } },
+				};
+			}
+			if (msg.method === "session/new") return { sessionId: "acp-steer-1" };
+			if (msg.method === "session/prompt") {
+				pendingPromptId = msg.id;
+				return undefined;
+			}
+			if (msg.method === "_session/steering") {
+				steerParams.push(msg.params);
+				return { outcome: "injected" };
+			}
+			return undefined;
+		});
+		spawnMock.mockReturnValueOnce(child);
+
+		const driver = new TestAcpDriver(process.cwd());
+		const sink = makeSink();
+		const done = driver.sendPrompt("run", undefined, sink as unknown as AgentEventSink);
+		await vi.waitFor(() => expect(pendingPromptId).toBeDefined());
+
+		expect(await driver.steer("more", [{ path: "src/app.ts" }])).toBe("injected");
+		expect(steerParams).toHaveLength(1);
+		expect(steerParams[0]).toMatchObject({
+			sessionId: "acp-steer-1",
+			_meta: { steering: { idleBehavior: "promptRequired" } },
+		});
+		expect(steerParams[0].prompt).toEqual([{ type: "text", text: 'more\nFile reference: "src/app.ts"' }]);
+
+		child.emitJson({ id: pendingPromptId, result: { stopReason: "end_turn" } });
+		await done;
+	});
+
+	it("maps steering outcomes and stops retrying when the adapter has no steering method", async () => {
+		const makeChild = (outcome: Record<string, unknown> | undefined) =>
+			makeFakeChild((msg) => {
+				if (msg.method === "initialize") return { protocolVersion: 1, agentCapabilities: { loadSession: true } };
+				if (msg.method === "session/new") return { sessionId: "acp-steer-2" };
+				if (msg.method === "session/prompt") return undefined;
+				if (msg.method === "_session/steering") return outcome;
+				return undefined;
+			});
+
+		const idleChild = makeChild({ outcome: "promptRequired" });
+		spawnMock.mockReturnValueOnce(idleChild);
+		const idleDriver = new TestAcpDriver(process.cwd());
+		const idleDone = idleDriver.sendPrompt("run", undefined, makeSink() as unknown as AgentEventSink);
+		await vi.waitFor(() => expect(idleChild.messages.some((m) => m.method === "session/prompt")).toBe(true));
+		expect(await idleDriver.steer("later")).toBe("idle");
+		idleChild.emitJson({
+			id: idleChild.messages.find((m) => m.method === "session/prompt")?.id,
+			result: { stopReason: "end_turn" },
+		});
+		await idleDone;
+
+		const missingChild = makeChild({ __rpcError: { code: -32601, message: "Method not found" } });
+		spawnMock.mockReturnValueOnce(missingChild);
+		const missingDriver = new TestAcpDriver(process.cwd());
+		const missingDone = missingDriver.sendPrompt("run", undefined, makeSink() as unknown as AgentEventSink);
+		await vi.waitFor(() => expect(missingChild.messages.some((m) => m.method === "session/prompt")).toBe(true));
+		expect(await missingDriver.steer("first")).toBe("unsupported");
+		expect(await missingDriver.steer("second")).toBe("unsupported");
+		expect(missingChild.messages.filter((m) => m.method === "_session/steering")).toHaveLength(1);
+		missingChild.emitJson({
+			id: missingChild.messages.find((m) => m.method === "session/prompt")?.id,
+			result: { stopReason: "end_turn" },
+		});
+		await missingDone;
+	});
+
+	it("returns idle when no turn is running", async () => {
+		const driver = new TestAcpDriver(process.cwd());
+		expect(await driver.steer("nobody home")).toBe("idle");
+	});
+
 	it("protects host-owned slash commands, preserves argumentHint, and caches commands in dataDir", async () => {
 		const dataDir = mkdtempSync(join(tmpdir(), "acp-cmd-cache-"));
 		try {
