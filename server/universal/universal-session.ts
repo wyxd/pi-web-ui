@@ -83,6 +83,7 @@ import {
 	saveModelThinkingLevelToSettings,
 } from "../model-resolver.js";
 import { DEFAULT_UNIVERSAL_CAPABILITIES } from "../engine-capabilities.js";
+import { formatToolArgumentsText } from "../../packages/keel/src/tool-args-text.js";
 import { unsupportedToolInfo } from "../tool-info.js";
 import { conversationRowKind } from "../conversation-rows.js";
 import { SandboxManager } from "../sandbox-service.js";
@@ -201,11 +202,17 @@ function buildRebuiltContext(messages: readonly UiMessage[]): string {
 }
 
 /**
- * 工具调用的入参序列化。空对象不落 `{}`：无参工具本来就该没有参数区，
- * 而 ACP 的 `tool_call` 可能先到时参数还没补发 —— 两种情况下 `{}` 都会被误读成「入参丢了」。
+ * `argumentsText` 字段本身：没有入参时**不写这个键**（`{}` 会让「无参」与「参数没送到」同形，#1136）。
+ * 判定与格式化单源在 `packages/keel/src/tool-args-text.ts`。
  */
-function serializeToolArgs(args: Record<string, unknown>): string {
-	return Object.keys(args).length > 0 ? JSON.stringify(args, null, 2) : "";
+function argumentsField(args: unknown): { argumentsText?: string } {
+	const text = formatToolArgumentsText(args);
+	return text === undefined ? {} : { argumentsText: text };
+}
+
+/** A toolCall block that follows the same "no arguments ⇒ no field" rule. */
+function makeToolCallBlock(id: string, name: string, args: unknown): UiToolCallBlock {
+	return { type: "toolCall", id, name, ...argumentsField(args) };
 }
 
 /** Update an existing toolCall block's formatted arguments when streamed input refines. */
@@ -216,7 +223,9 @@ function applyToolCallArgs(
 ): boolean {
 	const block = blocks?.find((item): item is UiToolCallBlock => item.type === "toolCall" && item.id === callId);
 	if (!block) return false;
-	block.argumentsText = serializeToolArgs(args);
+	const next = argumentsField(args);
+	if (next.argumentsText === undefined) delete block.argumentsText;
+	else block.argumentsText = next.argumentsText;
 	return true;
 }
 
@@ -292,7 +301,7 @@ function makeAcpSubagentCard(host: AcpSubagentCardHost, childConvId: string, inf
 		type: "toolCall",
 		id: cardId,
 		name: CONVERSATION_TOOL_NAME,
-		argumentsText: JSON.stringify(args, null, 2),
+		...argumentsField(args),
 	};
 	host.append(block);
 	let finished = false;
@@ -303,7 +312,9 @@ function makeAcpSubagentCard(host: AcpSubagentCardHost, childConvId: string, inf
 			const prompt = text.trim();
 			if (!prompt) return;
 			args.prompt = prompt;
-			block.argumentsText = JSON.stringify(args, null, 2);
+			const next = argumentsField(args);
+			if (next.argumentsText === undefined) delete block.argumentsText;
+			else block.argumentsText = next.argumentsText;
 			host.touch();
 		},
 		reply(text) {
@@ -1767,12 +1778,7 @@ export class UniversalSession implements DispatchSession {
 					turn.turnTimer.first();
 					if (!turn.streamingMessage) return;
 					const displayToolName = unwrapInternalMcpToolName(toolName);
-					const toolBlock: UiContentBlock = {
-						type: "toolCall",
-						id: callId,
-						name: displayToolName,
-						argumentsText: serializeToolArgs(args),
-					};
+					const toolBlock: UiContentBlock = makeToolCallBlock(callId, displayToolName, args);
 					turn.streamingMessage.content.push(toolBlock);
 					this.flushSnapshot();
 				},
@@ -4714,12 +4720,7 @@ export class UniversalSession implements DispatchSession {
 			onToolStart: (callId, toolName, args) => {
 				if (!isCurrent() || !callId || startedTools.has(callId)) return;
 				startedTools.add(callId);
-				ensureAssistant().content.push({
-					type: "toolCall",
-					id: callId,
-					name: toolName,
-					argumentsText: serializeToolArgs(args),
-				});
+				ensureAssistant().content.push(makeToolCallBlock(callId, toolName, args));
 				touch();
 			},
 			onToolArgs: (callId, args) => {
@@ -4734,7 +4735,7 @@ export class UniversalSession implements DispatchSession {
 				endedTools.add(callId);
 				if (!startedTools.has(callId)) {
 					startedTools.add(callId);
-					ensureAssistant().content.push({ type: "toolCall", id: callId, name: "tool", argumentsText: "{}" });
+					ensureAssistant().content.push(makeToolCallBlock(callId, "tool", undefined));
 				}
 				const text = result.output ?? result.error ?? "";
 				childConv.messages.push({
@@ -5157,13 +5158,7 @@ export class UniversalSession implements DispatchSession {
 				}
 			},
 			onToolStart: (callId: string, toolName: string, args: Record<string, unknown>) => {
-				const toolBlock: UiContentBlock = {
-					type: "toolCall",
-					id: callId,
-					name: toolName,
-					argumentsText: serializeToolArgs(args),
-				};
-				assistantMsg.content.push(toolBlock);
+				assistantMsg.content.push(makeToolCallBlock(callId, toolName, args));
 				if (this.activeConvId === convId) {
 					this.scheduleThrottledSnapshot(true);
 				}

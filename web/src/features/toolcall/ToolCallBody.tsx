@@ -6,7 +6,7 @@ import { useT } from "../../i18n";
 import { slotIcon } from "../../components/Message";
 import type { UiSlotEntry } from "../../ui-slots";
 import {
-	hasRenderableToolArgs,
+	hasToolArgumentsText,
 	type parseCodemodeArgs,
 	type parseDelegateArgs,
 	type parseQuestionnaireArgs,
@@ -99,7 +99,7 @@ export function ToolCallBody({
 					onOpenInspector={onOpenInspector}
 				/>
 			) : (
-				hasRenderableToolArgs(block.argumentsText) && (
+				hasToolArgumentsText(block.argumentsText) && (
 					<div className="toolcall-args">
 						{bashCommand ? <TerminalCommand command={bashCommand} /> : <pre>{block.argumentsText}</pre>}
 					</div>

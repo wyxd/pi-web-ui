@@ -58,24 +58,11 @@ export function resolveToolDisplayName(name: string, argumentsText?: string, hin
 }
 
 /**
- * 工具卡是否需要渲染参数区。
- * ACP 的 `tool_call` 先到、`rawInput` 尚未补发时会落一次空对象；无参工具（如 MCP 的
- * create_session）本身也是空对象。把 `{}` 当参数渲染，看起来就像「入参丢了」。
- * 流式中的半截 JSON 仍要渲染，避免参数闪现后消失。
+ * 工具卡是否需要渲染参数区：判定单源在 `packages/keel/src/tool-args-text.ts`
+ * （生产者 `formatToolArgumentsText` 与消费者 `hasToolArgumentsText` 成对，才不会再长出
+ * 「落盘 `{}`、渲染又当没参数」的分裂）。
  */
-export function hasRenderableToolArgs(argumentsText?: string): boolean {
-	const text = argumentsText?.trim();
-	if (!text || text === "{}" || text === "[]" || text === "null") return false;
-	if (!text.startsWith("{") && !text.startsWith("[")) return true;
-	try {
-		const parsed: unknown = JSON.parse(text);
-		if (Array.isArray(parsed)) return parsed.length > 0;
-		if (parsed && typeof parsed === "object") return Object.keys(parsed).length > 0;
-	} catch {
-		return true;
-	}
-	return true;
-}
+export { hasToolArgumentsText } from "../../packages/keel/src/tool-args-text.js";
 
 export interface ToolArgHints {
 	path?: string;

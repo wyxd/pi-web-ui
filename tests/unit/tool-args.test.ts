@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-	hasRenderableToolArgs,
+	hasToolArgumentsText as hasRenderableToolArgs,
 	isShellToolInvocation,
 	isShellToolName,
 	parseDelegateArgs,
@@ -9,7 +9,7 @@ import {
 	toolArgHints,
 } from "../../web/src/tool-args.js";
 
-describe("hasRenderableToolArgs — 空参数不渲染 {}", () => {
+describe("hasToolArgumentsText — 空参数不渲染 {}", () => {
 	it("空值 / 空对象 / 空数组 / null → 不渲染", () => {
 		for (const v of [undefined, "", "   ", "{}", "{ }", "{\n}", "[]", "[ ]", "null", " null "]) {
 			expect(hasRenderableToolArgs(v), String(v)).toBe(false);
