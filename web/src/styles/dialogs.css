@@ -882,7 +882,7 @@
 	background: transparent;
 	color: var(--text);
 	font: inherit;
-	font-size: 13px;
+	font-size: var(--fs-13);
 	font-weight: 500;
 	line-height: 1.45;
 	text-align: left;
@@ -895,7 +895,7 @@
 	border-radius: 4px;
 	background: transparent;
 	color: var(--text-faint);
-	font-size: 12px;
+	font-size: var(--fs-12);
 	line-height: 1;
 	cursor: pointer;
 }
