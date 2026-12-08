@@ -49,6 +49,16 @@ interface QuestionDialogProps {
 	onNavigate?: () => void;
 }
 
+/**
+ * 模型有时会自己带一个 Other 选项。客户端统一在末尾提供「其他 + 自由输入」，
+ * 所以这个标签只当同义词识别，不再当成普通选项渲染（避免出现两个「其他」）。
+ */
+const OTHER_OPTION_LABELS = new Set(["other", "其他", "其它", "none of the above"]);
+
+function isOtherOptionLabel(label: string): boolean {
+	return OTHER_OPTION_LABELS.has(label.trim().toLowerCase());
+}
+
 export function QuestionDialog({
 	question,
 	owner,
@@ -68,6 +78,9 @@ export function QuestionDialog({
 		const draft = loadQuestionDraft(draftId);
 		return draft?.customs ?? {};
 	});
+	/** 记录哪些题展开了「其他」输入框；有草稿文本时也视为展开（见 otherActive）。 */
+	const [otherOpen, setOtherOpen] = useState<Record<string, boolean>>({});
+	const otherInputRef = useRef<HTMLInputElement | null>(null);
 	const [collapsed, setCollapsed] = useState(false);
 	const [autoSubmitLast, setAutoSubmitLast] = useState(() => {
 		try {
@@ -105,6 +118,7 @@ export function QuestionDialog({
 			setCustoms({});
 			setStep(0);
 		}
+		setOtherOpen({});
 		setCollapsed(false);
 		const remain = question.deadline ? Math.max(0, Math.ceil((question.deadline - Date.now()) / 1000)) : -1;
 		setRemainSec(remain);
@@ -185,6 +199,24 @@ export function QuestionDialog({
 	}
 
 	const effectiveOptions = q.options ?? [];
+	const displayOptions = effectiveOptions.filter((option) => !isOtherOptionLabel(option.label));
+	const showOtherOption = effectiveOptions.length > 0;
+	const otherText = (customs[q.id] ?? "").trim();
+	const otherActive = Boolean(otherOpen[q.id]) || otherText.length > 0;
+	const otherKeyNumber = displayOptions.length < 9 ? displayOptions.length + 1 : undefined;
+
+	const openOther = (qid: string) => {
+		setOtherOpen((prev) => ({ ...prev, [qid]: true }));
+		// 单选里「其他」是替代项，点开即取消原选项；多选则允许与已选项并存（作为附注）。
+		if (!q.multiSelect) setSelections((prev) => ({ ...prev, [qid]: [] }));
+		// 输入框要等 React 提交后才存在，放到下一帧再聚焦。
+		setTimeout(() => otherInputRef.current?.focus(), 0);
+	};
+
+	const closeOther = (qid: string) => {
+		setOtherOpen((prev) => ({ ...prev, [qid]: false }));
+		setCustoms((prev) => ({ ...prev, [qid]: "" }));
+	};
 
 	const submitSelections = (sel: Record<string, string[]>, customOverride?: Record<string, string>) => {
 		const activeCustoms = customOverride ?? customs;
@@ -210,6 +242,7 @@ export function QuestionDialog({
 		const nextCustoms = { ...customs, [q.id]: "" };
 		setSelections(nextSel);
 		setCustoms(nextCustoms);
+		setOtherOpen((prev) => ({ ...prev, [q.id]: false }));
 		if (composerText) consumeComposerForQuestion();
 		if (currentStep < total - 1) setStep(currentStep + 1);
 		else submitSelections(nextSel, nextCustoms);
@@ -228,7 +261,9 @@ export function QuestionDialog({
 	const mergeCurrentComposer = (base: Record<string, string>) => {
 		const trimmed = composerText.trim();
 		if (!trimmed) return base;
-		return { ...base, [q.id]: trimmed };
+		const existing = (base[q.id] ?? "").trim();
+		// 卡内「其他」已经写了答案时，主输入框是附注，追加而不是覆盖。
+		return { ...base, [q.id]: existing ? `${existing}\n${trimmed}` : trimmed };
 	};
 
 	const onOptionClick = (qid: string, label: string, multi: boolean) => {
@@ -236,20 +271,23 @@ export function QuestionDialog({
 			toggleOption(qid, label);
 			return;
 		}
+		// 单选：点普通选项即放弃「其他」输入（文字清掉，展开态收起）。
+		setOtherOpen((prev) => ({ ...prev, [qid]: false }));
+		setCustoms((prev) => ({ ...prev, [qid]: "" }));
 		const deselecting = (selections[qid] ?? []).includes(label);
 		const sel = { ...selections, [qid]: deselecting ? [] : [label] };
 		setSelections(sel);
 		if (deselecting) return;
 		const nextIndex = question.questions.findIndex((qq) => qq.id === qid) + 1;
 		if (nextIndex < question.questions.length) {
-			const nextCustoms = mergeCurrentComposer(customs);
+			const nextCustoms = mergeCurrentComposer({ ...customs, [qid]: "" });
 			if (composerText.trim()) {
 				setCustoms(nextCustoms);
 				consumeComposerForQuestion();
 			}
 			setStep(nextIndex);
 		} else if (autoSubmitLast) {
-			const nextCustoms = mergeCurrentComposer(customs);
+			const nextCustoms = mergeCurrentComposer({ ...customs, [qid]: "" });
 			if (composerText.trim()) consumeComposerForQuestion();
 			submitSelections(sel, nextCustoms);
 		}
@@ -274,7 +312,7 @@ export function QuestionDialog({
 
 	const questionPreview = q.question.replace(/\s+/g, " ").trim();
 
-	const currentCustom = composerText.trim() || (customs[q.id] ?? "").trim();
+	const currentCustom = [composerText.trim(), (customs[q.id] ?? "").trim()].filter(Boolean).join("\n");
 	const allCustoms = Object.values(customs)
 		.map((c) => c?.trim())
 		.filter(Boolean)
@@ -308,9 +346,14 @@ export function QuestionDialog({
 
 			if (e.key >= "1" && e.key <= "9") {
 				const idx = parseInt(e.key, 10) - 1;
-				if (idx < effectiveOptions.length) {
+				if (idx < displayOptions.length) {
 					e.preventDefault();
-					onOptionClick(q.id, effectiveOptions[idx].label, !!q.multiSelect);
+					onOptionClick(q.id, displayOptions[idx].label, !!q.multiSelect);
+					return;
+				}
+				if (showOtherOption && idx === displayOptions.length && otherKeyNumber !== undefined) {
+					e.preventDefault();
+					openOther(q.id);
 					return;
 				}
 			}
@@ -334,7 +377,20 @@ export function QuestionDialog({
 
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [collapsed, effectiveOptions, q.id, q.multiSelect, currentStep, total, answered, onNext, onOptionClick]);
+	}, [
+		collapsed,
+		displayOptions,
+		showOtherOption,
+		otherKeyNumber,
+		openOther,
+		q.id,
+		q.multiSelect,
+		currentStep,
+		total,
+		answered,
+		onNext,
+		onOptionClick,
+	]);
 
 	const waitLabel = questionWaitTime(question.createdAt ?? 0, now);
 	const hasMeta = Boolean(project || convTitle || queuedNotice || remainSec >= 0 || waitLabel);
@@ -454,7 +510,7 @@ export function QuestionDialog({
 				<>
 					<div className="set-section" key={q.id}>
 						<div className="set-list">
-							{effectiveOptions.map((o, optIdx) => {
+							{displayOptions.map((o, optIdx) => {
 								const active = (selections[q.id] ?? []).includes(o.label);
 								const keyNum = optIdx < 9 ? optIdx + 1 : undefined;
 								return (
@@ -470,6 +526,52 @@ export function QuestionDialog({
 									/>
 								);
 							})}
+							{showOtherOption && (
+								<div className={`question-other-row${otherActive ? " active" : ""}`}>
+									{otherKeyNumber !== undefined && (
+										<span className="question-key-badge" title={t("keyShortcutTip", { key: otherKeyNumber })}>
+											{otherKeyNumber}
+										</span>
+									)}
+									{otherActive ? (
+										<input
+											ref={otherInputRef}
+											className="question-other-input"
+											value={customs[q.id] ?? ""}
+											placeholder={t("questionOtherPlaceholder")}
+											onChange={(e) => {
+												const value = e.target.value;
+												setCustoms((prev) => ({ ...prev, [q.id]: value }));
+											}}
+											onKeyDown={(e) => {
+												if (e.key === "Enter" && !imeGuard.isImeKey(e)) {
+													e.preventDefault();
+													if (answered(q.id)) onNext();
+												}
+											}}
+										/>
+									) : (
+										<button type="button" className="question-other-label" onClick={() => openOther(q.id)}>
+											{t("questionOtherOption")}
+										</button>
+									)}
+									{otherActive && (
+										<button
+											type="button"
+											className="question-other-clear"
+											title={t("questionOtherClear")}
+											onClick={() => closeOther(q.id)}
+										>
+											✕
+										</button>
+									)}
+									{q.multiSelect && (
+										<span className={`question-select-mark${otherActive ? " active" : ""}`} aria-hidden="true">
+											{otherActive ? <FiCheck /> : null}
+										</span>
+									)}
+								</div>
+							)}
 						</div>
 					</div>
 					<div className="dialog-nav question-sub-bar">

@@ -89,7 +89,10 @@ function claudeQuestionResponse(
 		const nativeQuestion = (input.questions as Array<{ question: string }>)[index]!.question;
 		if (answer.selected.length > 0)
 			nativeAnswers[nativeQuestion] = question.multiSelect ? answer.selected : answer.selected[0]!;
-		else if (answer.custom?.trim()) nativeAnswers[nativeQuestion] = answer.custom.trim();
+		else if (answer.custom?.trim()) {
+			const custom = answer.custom.trim();
+			nativeAnswers[nativeQuestion] = question.multiSelect ? [custom] : custom;
+		}
 		if (answer.selected.length > 0 && answer.custom?.trim())
 			annotations[nativeQuestion] = { notes: answer.custom.trim() };
 	}

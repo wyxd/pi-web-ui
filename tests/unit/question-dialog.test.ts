@@ -80,6 +80,8 @@ afterEach(() => {
 	clearQuestionDraft("q2");
 	clearQuestionDraft("q3");
 	clearQuestionDraft("q4");
+	clearQuestionDraft("q5");
+	clearQuestionDraft("q6");
 	document.body.innerHTML = "";
 });
 
@@ -509,5 +511,87 @@ describe("QuestionDialog AJY 交互优化", () => {
 		click(container, ".dialog-prev");
 		expect(container.textContent).toContain("Q1");
 		expect(container.querySelector(".question-progress")?.textContent).toBe("1 / 2");
+	});
+});
+
+describe("QuestionDialog「其他」自由输入", () => {
+	function typeInto(input: HTMLInputElement, value: string) {
+		const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+		act(() => {
+			setter.call(input, value);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+	}
+
+	it("有选项时在末尾渲染「其他」，点开后出现输入框且不自动前进", () => {
+		const { container, sent } = mount(wizardQuestion);
+		expect(container.querySelectorAll(".question-option")).toHaveLength(2);
+		expect(container.querySelector(".question-other-row .question-other-label")?.textContent?.trim()).toBeTruthy();
+
+		click(container, ".question-other-label");
+		expect(container.querySelector(".question-other-input")).not.toBeNull();
+		expect(container.textContent).toContain("Q1");
+		expect(container.textContent).not.toContain("Q2");
+		expect(sent).toHaveLength(0);
+	});
+
+	it("输入文字后提交：selected 为空、custom 为输入内容", () => {
+		const { container, sent } = mount(baseQuestion);
+		click(container, ".question-other-label");
+		typeInto(container.querySelector(".question-other-input") as HTMLInputElement, "第三个方案");
+		click(container, ".dialog-submit");
+		expect((sent[0] as any).answers).toEqual([{ id: "c1", selected: [], custom: "第三个方案" }]);
+	});
+
+	it("单选点普通选项会收起「其他」并清空自定义文字", () => {
+		const { container, sent } = mount(baseQuestion);
+		click(container, ".question-other-label");
+		typeInto(container.querySelector(".question-other-input") as HTMLInputElement, "不要这个");
+		click(container, ".question-option");
+
+		expect(container.querySelector(".question-other-input")).toBeNull();
+		expect(container.querySelector(".question-other-row.active")).toBeNull();
+		click(container, ".dialog-submit");
+		expect((sent[0] as any).answers).toEqual([{ id: "c1", selected: ["A"] }]);
+	});
+
+	it("多选题可与其他选项并存，自定义内容作为附注提交", () => {
+		const q: Question = {
+			id: "q5",
+			questions: [{ id: "c1", question: "M", multiSelect: true, options: [{ label: "A" }, { label: "B" }] }],
+		};
+		const { container, sent } = mount(q);
+		click(container, ".question-option");
+		click(container, ".question-other-label");
+		typeInto(container.querySelector(".question-other-input") as HTMLInputElement, "补充");
+		click(container, ".dialog-submit");
+		expect((sent[0] as any).answers).toEqual([{ id: "c1", selected: ["A"], custom: "补充" }]);
+	});
+
+	it("模型自带 Other 选项时不重复渲染，并复用为自由输入", () => {
+		const q: Question = {
+			id: "q6",
+			questions: [{ id: "c1", question: "Q", options: [{ label: "A" }, { label: "Other" }] }],
+		};
+		const { container } = mount(q);
+		expect(container.querySelectorAll(".question-option")).toHaveLength(1);
+		expect(container.querySelectorAll(".question-other-row")).toHaveLength(1);
+	});
+
+	it("数字键可打开「其他」，输入后 Enter 提交", () => {
+		const { container, sent } = mount(baseQuestion);
+		act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true })));
+		const input = container.querySelector(".question-other-input") as HTMLInputElement;
+		expect(input).not.toBeNull();
+		typeInto(input, "自定义");
+		act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+		expect((sent[0] as any).answers).toEqual([{ id: "c1", selected: [], custom: "自定义" }]);
+	});
+
+	it("自动提交偏好下点「其他」不会提前提交", () => {
+		localStorage.setItem("pi-web:question-auto-submit-last", "1");
+		const { container, sent } = mount(baseQuestion);
+		click(container, ".question-other-label");
+		expect(sent).toHaveLength(0);
 	});
 });

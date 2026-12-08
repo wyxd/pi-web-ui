@@ -874,6 +874,35 @@
 .question-other-input::placeholder {
 	color: var(--text-faint);
 }
+.question-other-label {
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 2px 0;
+	border: none;
+	background: transparent;
+	color: var(--text);
+	font: inherit;
+	font-size: 13px;
+	font-weight: 500;
+	line-height: 1.45;
+	text-align: left;
+	cursor: pointer;
+}
+.question-other-clear {
+	flex: none;
+	padding: 2px 4px;
+	border: none;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--text-faint);
+	font-size: 12px;
+	line-height: 1;
+	cursor: pointer;
+}
+.question-other-clear:hover {
+	color: var(--text);
+	background: color-mix(in srgb, var(--text) 6%, transparent);
+}
 
 .dialog-inline .set-list {
 	display: flex;
