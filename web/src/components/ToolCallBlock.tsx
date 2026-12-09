@@ -54,7 +54,9 @@ import {
 import { PRESENT_FILES_TOOL_NAME } from "../../../server/tool-manager.js";
 import { useCopyFeedback } from "../use-copy-feedback";
 import { parseFileMutationArgs } from "../file-diff";
+import { changedLineRange, readLineRangeFromArgs } from "../tool-file-preview";
 import { bgTaskEntriesFromToolResult } from "../bg-task-registry";
+import { ToolFileLink } from "./ToolFileLink";
 import { ToolCallBody } from "../features/toolcall/ToolCallBody";
 import { ToolCallCapsule } from "../features/toolcall/ToolCallCapsule";
 import { ToolCallImages } from "../features/toolcall/ToolCallImages";
@@ -249,6 +251,13 @@ const ToolCallCard = memo(function ToolCallCard({
 	}, [isDelegate, detailsConv, view.result?.content]);
 
 	const hints = toolArgHints(block.argumentsText);
+	// read/write/edit/patch 的路径 chip：点击在侧边预览面板打开文件。
+	const canPreviewToolFile = !!hints.path && (block.name === "read" || isFileChange);
+	const toolFileLineRange = useMemo(() => {
+		if (block.name === "read") return readLineRangeFromArgs(block.argumentsText);
+		if (isFileChange && fileChangeData && !fileChangeData.isWrite) return changedLineRange(fileChangeData.hunks);
+		return {};
+	}, [block.name, block.argumentsText, isFileChange, fileChangeData]);
 	const shellInvocation = isShellToolInvocation(block.name, block.argumentsText, hints);
 	const bashCommand = shellInvocation ? hints.command : undefined;
 	const displayName = resolveToolDisplayName(block.name, block.argumentsText, hints);
@@ -400,12 +409,21 @@ const ToolCallCard = memo(function ToolCallCard({
 								{duration}
 							</span>
 						)}
-						{headline && (
-							<span className={headline.className} title={headline.title ?? headline.text}>
-								{headline.prefix}
-								{headline.text}
-							</span>
-						)}
+						{headline &&
+							(canPreviewToolFile && hints.path ? (
+								<ToolFileLink
+									className={headline.className}
+									path={hints.path}
+									label={`${headline.prefix ?? ""}${headline.text}`}
+									{...toolFileLineRange}
+									showIcon={false}
+								/>
+							) : (
+								<span className={headline.className} title={headline.title ?? headline.text}>
+									{headline.prefix}
+									{headline.text}
+								</span>
+							))}
 						{fileChangeData && (fileChangeData.stats.additions > 0 || fileChangeData.stats.deletions > 0) && (
 							<span
 								className="toolcall-diff-badge"

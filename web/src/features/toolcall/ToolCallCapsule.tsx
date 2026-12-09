@@ -4,6 +4,9 @@ import type { UiToolCallBlock } from "../../types";
 import { useT } from "../../i18n";
 import { HalfRingSpinner } from "../../components/HalfRingSpinner";
 import { resolveToolHeadline, toolArgHints } from "../../tool-args";
+import { parseFileMutationArgs } from "../../file-diff";
+import { changedLineRange, readLineRangeFromArgs } from "../../tool-file-preview";
+import { ToolFileLink } from "../../components/ToolFileLink";
 import type { UiSlotEntry } from "../../ui-slots";
 import {
 	hasToolResultMarkdown,
@@ -59,6 +62,15 @@ export const ToolCallCapsule = memo(function ToolCallCapsule({
 	const hints = toolArgHints(block.argumentsText);
 	const headline = resolveToolHeadline({ name: block.name, argumentsText: block.argumentsText, hints });
 	const inspectorTitle = headline ? `${displayName}(${headline.text})` : `${displayName}()`;
+
+	const isFileChange = block.name === "edit" || block.name === "write" || block.name === "patch";
+	const canPreviewFile = !!hints.path && (block.name === "read" || isFileChange);
+	const fileLineRange = useMemo(() => {
+		if (block.name === "read") return readLineRangeFromArgs(block.argumentsText);
+		if (!isFileChange) return {};
+		const data = parseFileMutationArgs(block.name, block.argumentsText, view.result?.details);
+		return data && !data.isWrite ? changedLineRange(data.hunks) : {};
+	}, [block.name, isFileChange, block.argumentsText, view.result?.details]);
 
 	useToolInspectorLiveSync({
 		blockId: block.id,
@@ -139,6 +151,15 @@ export const ToolCallCapsule = memo(function ToolCallCapsule({
 			<div className="toolcall-head chead">
 				<span className={`toolcall-icon chead-icon ${iconClassName}`}>{icon}</span>
 				<span className="toolcall-name chead-title">{displayName}</span>
+				{canPreviewFile && hints.path && (
+					<ToolFileLink
+						className="toolcall-path"
+						path={hints.path}
+						label={headline?.text ?? hints.path}
+						{...fileLineRange}
+						showIcon={false}
+					/>
+				)}
 				<span
 					className="toolcall-status"
 					title={exitHint ? `${statusLabel} · ${exitHint}` : statusLabel}
