@@ -189,8 +189,14 @@ export abstract class AcpAgentDriver extends BaseAgentDriver {
 	private nativeSlashCommands: AcpAvailableCommand[] = [];
 	private slashCommandsChanged = false;
 	private approvalSeq = 0;
-	/** `undefined` = not advertised; `false` = adapter has no steering channel. */
-	private steeringSupported: boolean | undefined;
+	/**
+	 * 单源三态：`unknown`（还没协商）/ `supported` / `unsupported`。
+	 *
+	 * 判定优先级只有一条：`initialize._meta.steering.supported` 是权威广告；运行期
+	 * `-32601` 可以把它降为 `unsupported`（老适配器），但**没有任何路径**能把它升回来——
+	 * 升回来只会让用户反复点到一个已知不存在的通道。
+	 */
+	private steeringState: "unknown" | "supported" | "unsupported" = "unknown";
 
 	constructor(
 		cwd: string,
@@ -1145,10 +1151,20 @@ export abstract class AcpAgentDriver extends BaseAgentDriver {
 	 * original prompt. `promptRequired` (the turn already settled) and transport
 	 * failures return `idle` so the caller can fall back to a normal prompt.
 	 */
+	override get steerPreempts(): boolean {
+		// `_session/steering` 接收内容即中止当前生成周期（扩展契约如此），与具体适配器无关。
+		return true;
+	}
+
 	override async steer(prompt: string, attachments?: PromptAttachment[]): Promise<SteerOutcome> {
 		const run = this.active;
 		if (!run || !run.sessionId) return "idle";
-		if (this.steeringSupported === false) return "unsupported";
+		// 广告缺席也算没有通道：只有适配器明说 `supported` 才发这次 RPC，
+		// 免得每个 ACP 引擎的第一次「插队」都白等一次 -32601。
+		if (this.steeringState !== "supported") {
+			if (this.steeringState === "unknown") this.steeringState = "unsupported";
+			return "unsupported";
+		}
 		let content: AcpContentBlock[];
 		try {
 			content = buildAcpPromptContent(prompt, attachments, {
@@ -1174,23 +1190,34 @@ export abstract class AcpAgentDriver extends BaseAgentDriver {
 			return result?.outcome === "injected" ? "injected" : "idle";
 		} catch (error) {
 			if (error instanceof AcpRpcError && error.code === -32601) {
-				// Method not found: this adapter predates the steering extension.
-				this.steeringSupported = false;
+				// Method not found: this adapter predates the steering extension. 单向：不再尝试。
+				this.steeringState = "unsupported";
 				return "unsupported";
 			}
 			return "idle";
 		}
 	}
 
-	/** Read the steering advertisement from the ACP `initialize` response. */
+	/**
+	 * Read the steering advertisement from the ACP `initialize` response.
+	 *
+	 * 广告缺省时保持 `unknown`（= 没有通道）：适配器自己才是权威，驱动不替它猜。
+	 */
 	private noteSteeringSupport(initResult: AcpInitializeResult): void {
-		const supported = initResult._meta?.steering?.supported;
-		if (typeof supported === "boolean") this.steeringSupported = supported;
+		// 单向：`unsupported` 不会再被任何后来的广告翻回 `supported`。
+		if (this.steeringState === "unsupported") return;
+		this.steeringState = initResult._meta?.steering?.supported === true ? "supported" : "unsupported";
 	}
 
+	/**
+	 * 能力位的唯一推导：**适配器广告为真才有**。
+	 *
+	 * 子类不再需要声明 `supportsSteering` —— 那会让「静态猜一次 + 运行期再校正」变成两个真相，
+	 * 而广告本来就在第一轮之前就拿到了。
+	 */
 	override getEngineCapabilities(): AgentEngineCapabilities {
 		const base = super.getEngineCapabilities();
-		return this.steeringSupported === false ? { ...base, steer: false } : base;
+		return this.steeringState === "supported" ? { ...base, steer: true } : { ...base, steer: false };
 	}
 
 	private stopRun(run: ActiveAcpRun): Promise<void> {
