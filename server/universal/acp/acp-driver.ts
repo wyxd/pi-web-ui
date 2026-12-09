@@ -667,6 +667,12 @@ export abstract class AcpAgentDriver extends BaseAgentDriver {
 	async sendPrompt(prompt: string, attachments: PromptAttachment[] | undefined, sink: AgentEventSink): Promise<void> {
 		if (this.disposed) throw new Error(`${this.name} driver disposed`);
 		if (this.active) throw new Error(`${this.name} is already running`);
+		// The previous turn may still be closing (the host starts queued prompts from
+		// `onTurnComplete`, before that turn's `finally`). The slot owns the generation:
+		// wait for it to settle instead of racing `beginOpen()`. No barrier = closed, and
+		// the spawn below stays synchronous.
+		const closeBarrier = this.slot.closeBarrier();
+		if (closeBarrier) await closeBarrier;
 
 		const cwd = this.cwd;
 		const content = buildAcpPromptContent(prompt, attachments, {
@@ -839,6 +845,10 @@ export abstract class AcpAgentDriver extends BaseAgentDriver {
 			if (settled) return;
 			settled = true;
 			slot.endPrompt();
+			// Sealed before `onTurnComplete`: the host drains its queued prompt from that
+			// callback, i.e. before this run's `finally` closes the connection. The next
+			// turn waits on the slot instead of seeing "idle but not closed yet".
+			slot.seal();
 			if (this.active === run) this.active = undefined;
 			const model = this.getCurrentModel();
 			if (run.cancelled) finish();
@@ -1321,7 +1331,10 @@ export abstract class AcpAgentDriver extends BaseAgentDriver {
 	 * ones a live turn uses. The connection is closed as soon as the replay finishes.
 	 */
 	override async replaySession(sessionId: string, sink: AgentEventSink): Promise<boolean> {
-		if (this.disposed || this.active || this.slot.state !== "closed" || !sessionId) return false;
+		if (this.disposed || this.active || !sessionId) return false;
+		const closeBarrier = this.slot.closeBarrier();
+		if (closeBarrier) await closeBarrier;
+		if (this.disposed || this.slot.state !== "closed") return false;
 		// The advertisement is a property of the agent binary: once it says "no load", stop paying
 		// for a process spawn on every conversation switch.
 		if (this.replayLoadSupported === false) return false;

@@ -106,6 +106,47 @@ describe("AcpSessionSlot", () => {
 		expect(slot.state).toBe("opening");
 	});
 
+	it("回合封口后，closeBarrier 等到关闭完成才放行下一回合", async () => {
+		const slot = new AcpSessionSlot();
+		slot.beginOpen("fresh");
+		slot.attachConnection(fakeConnection);
+		slot.opened("sess");
+		slot.beginPrompt();
+		slot.endPrompt();
+		slot.seal();
+
+		let releaseClose!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			releaseClose = resolve;
+		});
+		const barrier = slot.closeBarrier();
+		expect(barrier).not.toBeNull();
+		let nextOpened = false;
+		const nextTurn = (async () => {
+			await barrier;
+			slot.beginOpen("fresh");
+			nextOpened = true;
+		})();
+
+		await Promise.resolve();
+		expect(nextOpened).toBe(false);
+		// 关闭开始前也不能抢跑开新连接。
+		expect(() => slot.beginOpen("fresh")).toThrow(/not closed/);
+
+		const closing = slot.release("turn-end", () => gate);
+		await Promise.resolve();
+		expect(nextOpened).toBe(false);
+		releaseClose();
+		await closing;
+		await nextTurn;
+		expect(nextOpened).toBe(true);
+		expect(slot.state).toBe("opening");
+		// 没有在关闭的一代时不该有 barrier：调用方保留同步 spawn 的快路径。
+		slot.release("dispose", async () => {});
+		await slot.release("dispose", async () => {});
+		expect(slot.closeBarrier()).toBeNull();
+	});
+
 	it("close 抛错也必须把槽清回 closed", async () => {
 		const slot = new AcpSessionSlot();
 		slot.beginOpen("fresh");

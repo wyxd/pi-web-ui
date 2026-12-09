@@ -44,6 +44,33 @@ export class AcpSessionSlot {
 	lastReleaseReason: AcpSessionReleaseReason | null = null;
 
 	private closing: Promise<void> | null = null;
+	/** Armed when a turn's prompt settles: this generation may only be released from here. */
+	private sealed: { promise: Promise<void>; resolve: () => void } | null = null;
+
+	/**
+	 * The prompt settled; the generation is on its way out. Call it **before** any callback
+	 * that may start the next turn (`onTurnComplete` / `onError`): the host drains its
+	 * follow-up queue from there, before `sendPrompt()` reaches its own `finally`. Without
+	 * this marker, `whenClosed()` cannot tell "close is imminent" from "nothing happening"
+	 * and `beginOpen()` would race the release in the same tick.
+	 */
+	seal(): void {
+		if (this.state === "closed" || this.sealed) return;
+		let resolve!: () => void;
+		const promise = new Promise<void>((done) => {
+			resolve = done;
+		});
+		this.sealed = { promise, resolve };
+	}
+
+	/**
+	 * What a new generation must await before `beginOpen()`, or `null` when the slot is
+	 * already closed. It is deliberately **not** an `async` helper: callers keep their
+	 * synchronous fast path (spawn right away) when there is nothing to wait for.
+	 */
+	closeBarrier(): Promise<void> | null {
+		return this.sealed?.promise ?? this.closing;
+	}
 
 	/** Start a new connection generation. Only valid from `closed`. */
 	beginOpen(origin: AcpSessionOrigin): void {
@@ -118,6 +145,9 @@ export class AcpSessionSlot {
 				this.origin = "none";
 				this.state = "closed";
 				this.closing = null;
+				const sealed = this.sealed;
+				this.sealed = null;
+				sealed?.resolve();
 			}
 		})();
 		return this.closing;
