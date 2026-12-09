@@ -65,13 +65,15 @@ describe("uploads for native CLI engines", () => {
 				{ path: "", name: "image.png", imageData: `data:image/png;base64,${a}` },
 				{ path: "", name: "image.png", imageData: `data:image/png;base64,${b}` },
 				{ path: "", name: "third.webp", imageData: `data:image/webp;base64,${a}` },
+				// 名字/扩展名不参与判定：有 imageData 就是图片卡。
+				{ path: "", name: "not-an-image.txt", imageData: `data:image/png;base64,${a}` },
 			],
 			7,
 		);
-		expect(cards).toHaveLength(3);
-		expect(new Set(cards.map((card) => card.id)).size).toBe(3);
-		expect(cards.map((card) => (card.details as { mode?: string }).mode)).toEqual(["image", "image", "image"]);
-		expect(cards.map((card) => (card.details as { size?: number }).size)).toEqual([3, 4, 3]);
+		expect(cards).toHaveLength(4);
+		expect(new Set(cards.map((card) => card.id)).size).toBe(4);
+		expect(cards.map((card) => (card.details as { mode?: string }).mode)).toEqual(["image", "image", "image", "image"]);
+		expect(cards.map((card) => (card.details as { size?: number }).size)).toEqual([3, 4, 3, 3]);
 	});
 
 	it("keeps small supported images inline, turns oversized/unsupported ones into files", () => {
