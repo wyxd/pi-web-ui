@@ -20,13 +20,14 @@ export function ToolFileLink({ path, label, lineStart, lineEnd, className, showI
 	const t = useT();
 	if (!path) return null;
 	const name = path.split(/[\\/]/).pop() || path;
+	const visible = label ?? name;
 	const title = `${t("diffOpenFile")} · ${path}`;
 	return (
 		<button
 			type="button"
 			className={className ? `tool-file-link ${className}` : "tool-file-link"}
 			title={title}
-			aria-label={t("diffOpenFile")}
+			aria-label={`${t("diffOpenFile")}: ${visible}`}
 			onClick={(e) => {
 				e.preventDefault();
 				e.stopPropagation();
@@ -38,7 +39,7 @@ export function ToolFileLink({ path, label, lineStart, lineEnd, className, showI
 			}}
 		>
 			{showIcon && <FiFileText className="tool-file-link-icon" aria-hidden="true" />}
-			<span className="tool-file-link-label">{label ?? name}</span>
+			<span className="tool-file-link-label">{visible}</span>
 		</button>
 	);
 }

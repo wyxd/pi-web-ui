@@ -59,6 +59,43 @@ describe("tool file preview targets", () => {
 		expect(changedLineRange(hunks)).toEqual({ lineStart: 8, lineEnd: 8 });
 	});
 
+	it("changedLineRange only highlights the first change, not the span across distant hunks", () => {
+		const hunks: DiffHunk[] = [
+			{
+				header: "@@ -5,1 +5,1 @@",
+				lines: [
+					{ type: "del", oldLineNum: 5, content: "old" },
+					{ type: "add", newLineNum: 5, content: "new" },
+				],
+			},
+			{
+				header: "@@ -500,1 +500,1 @@",
+				lines: [
+					{ type: "del", oldLineNum: 500, content: "old" },
+					{ type: "add", newLineNum: 500, content: "new" },
+				],
+			},
+		];
+		expect(changedLineRange(hunks)).toEqual({ lineStart: 5, lineEnd: 5 });
+	});
+
+	it("changedLineRange skips a leading hunk with no changes", () => {
+		const hunks: DiffHunk[] = [
+			{
+				header: "@@ -1,2 +1,2 @@",
+				lines: [
+					{ type: "context", oldLineNum: 1, newLineNum: 1, content: "a" },
+					{ type: "context", oldLineNum: 2, newLineNum: 2, content: "b" },
+				],
+			},
+			{
+				header: "@@ -9,1 +9,1 @@",
+				lines: [{ type: "add", newLineNum: 9, content: "c" }],
+			},
+		];
+		expect(changedLineRange(hunks)).toEqual({ lineStart: 9, lineEnd: 9 });
+	});
+
 	it("changedLineRange ignores hunks without changed lines", () => {
 		expect(changedLineRange([])).toEqual({});
 		expect(

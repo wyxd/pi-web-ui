@@ -54,17 +54,19 @@ export function readLineRangeFromArgs(argumentsText?: string): ToolFileLineRange
 }
 
 /**
- * 取 diff 里第一处改动的行区间（新文件行号）。
+ * 取 diff 里**第一处改动所在 hunk** 的行区间（新文件行号）。
  *
- * `lineStart` 用于让文件预览滚动到改动处；`lineEnd` 让面板把整段改动高亮出来。
+ * `lineStart` 用于让文件预览滚动到改动处；`lineEnd` 让面板把这段改动高亮出来。
+ * 只取第一个有改动的 hunk：一个文件可能有多段相距很远的改动，取「首处改动的首行 →
+ * 末处改动的末行」会把整个文件跨度都高亮，预览看起来像被涂满。
  * 纯删除行没有 newLineNum，退回 oldLineNum 作为近似位置。
  */
 export function changedLineRange(hunks: DiffHunk[]): ToolFileLineRange {
 	if (!Array.isArray(hunks) || hunks.length === 0) return {};
 
-	let lineStart: number | undefined;
-	let lineEnd: number | undefined;
 	for (const hunk of hunks) {
+		let lineStart: number | undefined;
+		let lineEnd: number | undefined;
 		for (const line of hunk.lines ?? []) {
 			if (line.type !== "add" && line.type !== "del") continue;
 			const lineNumber = positiveInt(line.newLineNum) ?? positiveInt(line.oldLineNum);
@@ -72,8 +74,8 @@ export function changedLineRange(hunks: DiffHunk[]): ToolFileLineRange {
 			if (lineStart === undefined) lineStart = lineNumber;
 			lineEnd = lineNumber;
 		}
+		if (lineStart !== undefined) return { lineStart, lineEnd: lineEnd ?? lineStart };
 	}
 
-	if (lineStart === undefined) return {};
-	return { lineStart, lineEnd: lineEnd ?? lineStart };
+	return {};
 }
