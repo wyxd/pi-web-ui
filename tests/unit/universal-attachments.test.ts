@@ -21,7 +21,22 @@ describe("uploads for native CLI engines", () => {
 		expect(att.uploadPath).toContain(join(dataDir, "uploads", "c1"));
 		expect(fs.readFileSync(att.uploadPath!, "utf8")).toBe("hello");
 		const [card] = createAttachmentUiMessages([att], 1);
-		expect(card.details).toMatchObject({ name: "notes.txt", path: att.uploadPath, mode: "reference" });
+		expect(card.details).toMatchObject({
+			name: "notes.txt",
+			path: att.uploadPath,
+			mode: "reference",
+			size: 5,
+			upload: true,
+		});
+	});
+
+	it("carries size for workspace file references so the card does not show an empty size", () => {
+		const cwd = fs.mkdtempSync(join(tmpdir(), "pi-univ-files-"));
+		dirs.push(cwd);
+		const file = join(cwd, "notes.md");
+		fs.writeFileSync(file, "hello");
+		const [card] = createAttachmentUiMessages([{ path: file, name: "notes.md", mode: "reference" }], 2);
+		expect(card.details).toMatchObject({ name: "notes.md", path: file, mode: "reference", size: 5 });
 	});
 
 	it("renders inline images as expandable image cards (not dead reference cards)", () => {
