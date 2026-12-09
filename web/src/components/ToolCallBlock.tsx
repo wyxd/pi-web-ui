@@ -54,9 +54,9 @@ import {
 import { PRESENT_FILES_TOOL_NAME } from "../../../server/tool-manager.js";
 import { useCopyFeedback } from "../use-copy-feedback";
 import { parseFileMutationArgs } from "../file-diff";
-import { changedLineRange, readLineRangeFromArgs } from "../tool-file-preview";
+import { toolFileTarget } from "../tool-file-preview";
 import { bgTaskEntriesFromToolResult } from "../bg-task-registry";
-import { ToolFileLink } from "./ToolFileLink";
+import { ToolCardHeadline } from "../features/toolcall/ToolCardHeadline";
 import { ToolCallBody } from "../features/toolcall/ToolCallBody";
 import { ToolCallCapsule } from "../features/toolcall/ToolCallCapsule";
 import { ToolCallImages } from "../features/toolcall/ToolCallImages";
@@ -251,13 +251,8 @@ const ToolCallCard = memo(function ToolCallCard({
 	}, [isDelegate, detailsConv, view.result?.content]);
 
 	const hints = toolArgHints(block.argumentsText);
-	// read/write/edit/patch 的路径 chip：点击在侧边预览面板打开文件。
-	const canPreviewToolFile = !!hints.path && (block.name === "read" || isFileChange);
-	const toolFileLineRange = useMemo(() => {
-		if (block.name === "read") return readLineRangeFromArgs(block.argumentsText);
-		if (isFileChange && fileChangeData && !fileChangeData.isWrite) return changedLineRange(fileChangeData.hunks);
-		return {};
-	}, [block.name, block.argumentsText, isFileChange, fileChangeData]);
+	// read/edit/patch 的路径 chip：点击在侧边预览面板打开文件（write 只开文件、不带行号）。
+	const fileTarget = toolFileTarget(block, hints, view.result?.details, output, fileChangeData);
 	const shellInvocation = isShellToolInvocation(block.name, block.argumentsText, hints);
 	const bashCommand = shellInvocation ? hints.command : undefined;
 	const displayName = resolveToolDisplayName(block.name, block.argumentsText, hints);
@@ -409,21 +404,7 @@ const ToolCallCard = memo(function ToolCallCard({
 								{duration}
 							</span>
 						)}
-						{headline &&
-							(canPreviewToolFile && hints.path ? (
-								<ToolFileLink
-									className={headline.className}
-									path={hints.path}
-									label={`${headline.prefix ?? ""}${headline.text}`}
-									{...toolFileLineRange}
-									showIcon={false}
-								/>
-							) : (
-								<span className={headline.className} title={headline.title ?? headline.text}>
-									{headline.prefix}
-									{headline.text}
-								</span>
-							))}
+						<ToolCardHeadline headline={headline} target={fileTarget} />
 						{fileChangeData && (fileChangeData.stats.additions > 0 || fileChangeData.stats.deletions > 0) && (
 							<span
 								className="toolcall-diff-badge"

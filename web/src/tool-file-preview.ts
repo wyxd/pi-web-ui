@@ -1,4 +1,4 @@
-import type { DiffHunk } from "./file-diff";
+import { parseFileMutationArgs, type DiffHunk, type FileDiffData } from "./file-diff";
 
 export interface ToolFileLineRange {
 	lineStart?: number;
@@ -78,4 +78,35 @@ export function changedLineRange(hunks: DiffHunk[]): ToolFileLineRange {
 	}
 
 	return {};
+}
+
+/** A tool card's file-preview target: which file, and which lines to land on. */
+export interface ToolFileTarget {
+	path: string;
+	lineStart?: number;
+	lineEnd?: number;
+}
+
+/**
+ * Decide what a tool card's path chip opens.
+ *
+ * Only `read` and file-mutation tools get a target (other tools can carry a `path` argument
+ * without being a file view). `read` lands on offset/limit; `edit`/`patch` on the first
+ * changed hunk; `write` opens with no line range so Markdown keeps its rendered view.
+ * Keeping this in one function stops the three render paths from disagreeing.
+ */
+export function toolFileTarget(
+	tool: { name: string; argumentsText?: string },
+	hints: { path?: string },
+	details?: unknown,
+	output?: string,
+	fileDiff?: FileDiffData | null,
+): ToolFileTarget | null {
+	const path = hints.path;
+	if (!path) return null;
+	if (tool.name === "read") return { path, ...readLineRangeFromArgs(tool.argumentsText) };
+	const diff = fileDiff ?? parseFileMutationArgs(tool.name, tool.argumentsText, details, output);
+	if (!diff) return null;
+	if (diff.isWrite) return { path };
+	return { path, ...changedLineRange(diff.hunks) };
 }
