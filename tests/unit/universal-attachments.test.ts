@@ -42,6 +42,23 @@ describe("uploads for native CLI engines", () => {
 		expect(bareCard.content).toEqual([{ type: "image", dataUrl: `data:image/jpeg;base64,${bare}` }]);
 	});
 
+	it("emits one previewable card per inline image, even with duplicate names", () => {
+		const a = Buffer.alloc(3, 1).toString("base64");
+		const b = Buffer.alloc(4, 2).toString("base64");
+		const cards = createAttachmentUiMessages(
+			[
+				{ path: "", name: "image.png", imageData: `data:image/png;base64,${a}` },
+				{ path: "", name: "image.png", imageData: `data:image/png;base64,${b}` },
+				{ path: "", name: "third.webp", imageData: `data:image/webp;base64,${a}` },
+			],
+			7,
+		);
+		expect(cards).toHaveLength(3);
+		expect(new Set(cards.map((card) => card.id)).size).toBe(3);
+		expect(cards.map((card) => (card.details as { mode?: string }).mode)).toEqual(["image", "image", "image"]);
+		expect(cards.map((card) => (card.details as { size?: number }).size)).toEqual([3, 4, 3]);
+	});
+
 	it("keeps small supported images inline, turns oversized/unsupported ones into files", () => {
 		const dataDir = fs.mkdtempSync(join(tmpdir(), "pi-univ-uploads-"));
 		dirs.push(dataDir);
