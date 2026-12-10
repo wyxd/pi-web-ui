@@ -208,12 +208,39 @@ export function questionsFromAcpElicitation(schema: Record<string, any>, message
 	return questions;
 }
 
+const DISMISSED_WITH_NOTE_PREFIX = "[User dismissed with note]";
+
+/**
+ * The written note from a user dismissal (#1143), or `null` for any other result.
+ *
+ * ACP only reads `content` on `accept`; `decline` and `cancel` ignore it. A dismissal carrying a
+ * note therefore has to travel back as an accepted elicitation, not as a decline.
+ */
+export function acpUserNote(result: QuestionResult): string | null {
+	if (result === null || Array.isArray(result) || typeof result !== "object") return null;
+	if (!("cancelled" in result) || result.cancelled !== true || result.userNote !== true) return null;
+	const reason = typeof result.reason === "string" ? result.reason.trim() : "";
+	return reason.length > 0 ? reason : null;
+}
+
+function dismissedWithNote(reason: string): string {
+	return `${DISMISSED_WITH_NOTE_PREFIX} ${reason}`;
+}
+
 /** Maps a Keel `QuestionResult` back into an ACP `elicitation/create` `content` object. */
 export function acpElicitationContent(
 	questions: readonly UiQuestion[],
 	schema: Record<string, any>,
 	result: QuestionResult,
 ): Record<string, unknown> {
+	const note = acpUserNote(result);
+	if (note) {
+		const first = questions[0];
+		if (!first) return {};
+		// Mirror the CLI path (#1143): submit the note as the first question's free-text answer.
+		// `decline` would discard it, and `cancel` would abort the tool call instead.
+		return acpElicitationContent(questions, schema, [{ id: first.id, selected: [], custom: dismissedWithNote(note) }]);
+	}
 	if (result === null || (typeof result === "object" && !Array.isArray(result))) return {};
 	const content: Record<string, unknown> = {};
 	const properties = (schema?.properties ?? {}) as Record<string, any>;
@@ -255,10 +282,16 @@ export function acpElicitationContent(
 
 /** Formats Keel questionnaire answers as a plain-text follow-up reply for async elicitations. */
 export function formatAcpQuestionAnswersText(questions: readonly UiQuestion[], result: QuestionResult): string {
-	if (result === null || (typeof result === "object" && !Array.isArray(result))) return "";
+	const note = acpUserNote(result);
+	const answers: QuestionResult = note
+		? questions[0]
+			? [{ id: questions[0].id, selected: [], custom: dismissedWithNote(note) }]
+			: []
+		: result;
+	if (answers === null || (typeof answers === "object" && !Array.isArray(answers))) return "";
 	const blocks: string[] = [];
 	for (const question of questions) {
-		const answer = result.find((item) => item.id === question.id);
+		const answer = answers.find((item) => item.id === question.id);
 		if (!answer) continue;
 		const parts = answer.selected.filter((label) => typeof label === "string" && label.trim().length > 0);
 		if (answer.custom?.trim()) parts.push(answer.custom.trim());
@@ -298,6 +331,9 @@ export async function handleAcpElicitationRequest(
 	controller: AbortController,
 ): Promise<AcpElicitationResult> {
 	const { questions, schema, result } = await askAcpElicitationQuestions(params, sink, controller);
+	if (acpUserNote(result)) {
+		return { action: "accept", content: acpElicitationContent(questions, schema, result) };
+	}
 	if (result === null || (typeof result === "object" && !Array.isArray(result))) {
 		return { action: "cancel" };
 	}

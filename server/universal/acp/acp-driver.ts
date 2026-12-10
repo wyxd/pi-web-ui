@@ -22,6 +22,7 @@ import { AcpSessionSlot } from "./acp-session-slot.js";
 import {
 	acpCompactionSummaryText,
 	acpElicitationContent,
+	acpUserNote,
 	askAcpElicitationQuestions,
 	buildAcpPromptContent,
 	extractAcpToolArgs,
@@ -917,7 +918,8 @@ export abstract class AcpAgentDriver extends BaseAgentDriver {
 				pendingAsyncElicitations.add(pending);
 				try {
 					const { questions, schema, result } = await askAcpElicitationQuestions(request.params, sink, controller);
-					if (result === null || (typeof result === "object" && !Array.isArray(result))) {
+					const note = acpUserNote(result);
+					if (result === null || (typeof result === "object" && !Array.isArray(result) && !note)) {
 						resolveOutcome({ replyText: null });
 						return { action: "cancel" };
 					}

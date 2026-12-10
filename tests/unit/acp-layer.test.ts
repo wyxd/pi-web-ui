@@ -16,11 +16,14 @@ import {
 	AcpConnection,
 	AcpRpcError,
 	acpElicitationContent,
+	acpUserNote,
 	buildAcpPromptContent,
 	extractAcpToolArgs,
 	extractAcpToolName,
 	extractAcpToolOutput,
 	formatAcpPermissionResponse,
+	formatAcpQuestionAnswersText,
+	handleAcpElicitationRequest,
 	parseAcpUsage,
 	questionsFromAcpElicitation,
 	toAcpMcpServers,
@@ -513,6 +516,61 @@ describe("ACP protocol helpers", () => {
 		expect(formatAcpPermissionResponse(params, "cancel")).toEqual({
 			outcome: { outcome: "cancelled" },
 		});
+	});
+
+	it("maps a user dismissal with a note to accepted content and a follow-up reply", async () => {
+		const schema = {
+			type: "object",
+			properties: {
+				question_0: {
+					type: "string",
+					title: "Layout",
+					oneOf: [{ const: "Sidebar", title: "Sidebar" }],
+				},
+				question_0_custom: { type: "string", title: "Other" },
+			},
+		};
+		const questions = questionsFromAcpElicitation(schema, "Which layout do you prefer?");
+		const result = { cancelled: true as const, reason: "先别合并，改回主输入框方案", userNote: true as const };
+
+		expect(acpUserNote(result)).toBe("先别合并，改回主输入框方案");
+		expect(acpElicitationContent(questions, schema, result)).toEqual({
+			question_0_custom: "[User dismissed with note] 先别合并，改回主输入框方案",
+		});
+		expect(formatAcpQuestionAnswersText(questions, result)).toBe(
+			"> Which layout do you prefer?\n\n[User dismissed with note] 先别合并，改回主输入框方案",
+		);
+
+		const sink = { onAskUserQuestions: async () => result } as unknown as AgentEventSink;
+		const response = await handleAcpElicitationRequest(
+			{ requestedSchema: schema, message: "Which layout do you prefer?" } as any,
+			sink,
+			new AbortController(),
+		);
+		expect(response).toEqual({
+			action: "accept",
+			content: { question_0_custom: "[User dismissed with note] 先别合并，改回主输入框方案" },
+		});
+	});
+
+	it("keeps a dismissal without a user note as cancel", async () => {
+		const schema = {
+			type: "object",
+			properties: {
+				question_0: { type: "string", title: "Layout", oneOf: [{ const: "Sidebar", title: "Sidebar" }] },
+			},
+		};
+		expect(acpUserNote({ cancelled: true })).toBeNull();
+		expect(acpUserNote({ cancelled: true, reason: "Turn ended" })).toBeNull();
+		expect(acpUserNote({ cancelled: true, reason: "   ", userNote: true })).toBeNull();
+
+		const sink = { onAskUserQuestions: async () => ({ cancelled: true as const }) } as unknown as AgentEventSink;
+		const response = await handleAcpElicitationRequest(
+			{ requestedSchema: schema, message: "Which layout do you prefer?" } as any,
+			sink,
+			new AbortController(),
+		);
+		expect(response).toEqual({ action: "cancel" });
 	});
 });
 
